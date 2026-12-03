@@ -422,15 +422,20 @@ def setup_mace_ensemble(atomic_labels, settings):
                     f' (max {max_batch_atoms} atoms per batch)' if max_batch_atoms else '')
 
     metric = getattr(settings, 'mace_ensemble_uncertainty_metric', 'energy')
+    # the ini parser reads the word 'none' as None
+    energy_reference = getattr(settings, 'mace_ensemble_energy_reference', 'reactant') or 'none'
     logger.info('Ensemble uncertainty metric: %s (threshold %.4f %s).', metric,
                 settings.mace_ensemble_uncertainty_threshold,
                 'eV' if metric == 'energy' else 'eV/Angstrom')
+    if metric == 'energy':
+        logger.info('Ensemble energies are measured relative to: %s.', energy_reference)
 
     resultdir = getattr(settings, 'resultdir', None)
     driver = mace_ens.EnsembleUncertaintyDriver(
         calculators, settings.mace_ensemble_uncertainty_threshold, resultdir=resultdir,
         n_images=settings.n_images, batch_images=batch_images,
-        max_batch_atoms=max_batch_atoms, uncertainty_metric=metric)
+        max_batch_atoms=max_batch_atoms, uncertainty_metric=metric,
+        energy_reference=energy_reference)
 
     engrfunc = mace_ens.ensemble_mace_path_engrads
     engrfunc_kwargs = {'labels' : atomic_labels,

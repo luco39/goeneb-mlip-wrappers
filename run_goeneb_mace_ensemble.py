@@ -6,9 +6,11 @@ MACE checkpoints and evaluates every image with every model each iteration.
 The NEB path itself is driven by the *mean* energy/force across all N models
 (a single shared path, not N independent ones -- see
 goeneb/interfaces/mace_ensemble_interface.py's module docstring for why).
-Each model's own per-image energies are de-meaned before comparing across
-models, so a constant reference-energy offset between independently trained
-models isn't mistaken for genuine disagreement. If the per-image energy
+By default each model's own per-image energies are measured relative to its
+own energy for the start structure before comparing across models, so a
+constant reference-energy offset between independently trained models isn't
+mistaken for genuine disagreement (--energy-reference switches this to the
+model's path-mean energy, or to raw energies). If the per-image energy
 disagreement (std across models, worst image) ever exceeds
 --threshold (eV), the NEB stops immediately and the current path is written
 out -- meant to be relabelled with a higher level of theory and used as new
@@ -47,7 +49,7 @@ RUNS_DIR = 'goeneb_mace_ensemble_runs'
 
 def build_mace_ensemble_model_lines(model_paths, threshold_eV, device='cpu', dtype='float64',
                                     batch_images=False, max_batch_atoms=0,
-                                    uncertainty_metric='energy'):
+                                    uncertainty_metric='energy', energy_reference='reactant'):
     """Build the mace_ensemble_* lines of the ini. model_paths is a list of
     checkpoint paths (at least 2, goeneb itself enforces this and raises
     MissingKeyword otherwise)."""
@@ -59,6 +61,7 @@ def build_mace_ensemble_model_lines(model_paths, threshold_eV, device='cpu', dty
             f"mace_ensemble_device = {device}\n"
             f"mace_ensemble_dtype = {dtype}\n"
             f"mace_ensemble_uncertainty_metric = {uncertainty_metric}\n"
+            f"mace_ensemble_energy_reference = {energy_reference}\n"
             f"mace_ensemble_batch_images = {batch_images}\n"
             f"mace_ensemble_max_batch_atoms = {int(max_batch_atoms or 0)}\n")
     return lines
@@ -76,7 +79,7 @@ def run_mace_ensemble_neb(start_xyz=None, end_xyz=None, model_paths=None,
                           use_analytical_springpos=False, tangents='henkjon',
                           device='cpu', dtype='float64', maxiter=500, verbose='debug',
                           batch_images=False, max_batch_atoms=0,
-                          uncertainty_metric='energy'):
+                          uncertainty_metric='energy', energy_reference='reactant'):
                           
     if threshold_eV is None:
         raise ValueError("threshold_eV is required (the uncertainty threshold, in eV).")
@@ -87,7 +90,7 @@ def run_mace_ensemble_neb(start_xyz=None, end_xyz=None, model_paths=None,
     jobdir = resolve_jobdir(jobdir, RUNS_DIR)
     model_lines = build_mace_ensemble_model_lines(model_paths, threshold_eV, device, dtype,
                                                  batch_images, max_batch_atoms,
-                                                 uncertainty_metric)
+                                                 uncertainty_metric, energy_reference)
 
     result = run_and_get_barrier(jobdir, 'mace_ensemble', model_lines,
                                  **pick_neb_options(locals()))
@@ -149,7 +152,7 @@ def main():
     p.add_argument('--threshold', type=float, required=True,
                    help='uncertainty threshold in eV: stop the NEB as soon as the '
                         'worst-image energy disagreement (std across models, after '
-                        'de-meaning each model\'s own path) exceeds this')
+                        'applying --energy-reference) exceeds this')
     p.add_argument('--device', default='cpu', choices=['cpu', 'cuda', 'mps'])
     p.add_argument('--dtype', default='float64', choices=['float32', 'float64'])
     p.add_argument('--uncertainty-metric', default='energy', choices=['energy', 'force'],
@@ -159,6 +162,13 @@ def main():
                         "disagreement, in eV/Angstrom -- needs no de-meaning, is intensive "
                         "so one value means the same for small and large complexes, and is "
                         "the quantity the NEB optimiser actually moves the path with.")
+    p.add_argument('--energy-reference', default='reactant',
+                   choices=['reactant', 'path_mean', 'none'],
+                   help="for the 'energy' metric, what each model's per-image energies are "
+                        "measured against before taking the spread across models: "
+                        "'reactant' (default) subtracts the model's own energy for the start "
+                        "structure, 'path_mean' its own path-mean energy, 'none' uses raw "
+                        "energies. Only the default is allowed with --uncertainty-metric force")
     p.add_argument('--batch-images', dest='batch_images', action='store_true', default=False,
                    help='pack every image into one forward pass per model per iteration '
                         '(n_models calls instead of n_models x n_images -- markedly faster, '
@@ -177,6 +187,7 @@ def main():
                                    batch_images=args.batch_images,
                                    max_batch_atoms=args.max_batch_atoms,
                                    uncertainty_metric=args.uncertainty_metric,
+                                   energy_reference=args.energy_reference,
                                    **pick_neb_options(vars(args)))
 
     print_ensemble_report(result)

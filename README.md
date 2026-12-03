@@ -41,7 +41,7 @@ Annoyingly, MACE and fairchem-core require different PyTorch versions because of
 | Environment | For | Install |
 |---|---|---|
 | `MACE_venv` | `run_goeneb_mace.py`, `run_goeneb_mace_ensemble.py` | `pip install mace-torch ase chemcoord matplotlib` |
-| `.venv` | `run_goeneb_uma.py`, tests | `pip install fairchem-core tblite ase chemcoord matplotlib pytest` |
+| `.venv` | `run_goeneb_uma.py` | `pip install fairchem-core ase chemcoord matplotlib` |
 
 ```bash
 git clone <this-repository> goeneb-wrappers
@@ -51,12 +51,12 @@ python3 -m venv MACE_venv
 MACE_venv/bin/pip install mace-torch ase chemcoord matplotlib
 
 python3 -m venv .venv
-.venv/bin/pip install fairchem-core tblite ase chemcoord matplotlib pytest
+.venv/bin/pip install fairchem-core ase chemcoord matplotlib
 ```
 
 Tested with Python 3.13, plus:
 - `MACE_venv`: mace-torch 0.3.16, torch 2.13, ase 3.29, chemcoord 2.2, numpy 2.4
-- `.venv`: fairchem-core 2.19, torch 2.8, tblite 0.7, ase 3.28, chemcoord 2.2, numpy 2.4
+- `.venv`: fairchem-core 2.19, torch 2.8, ase 3.28, chemcoord 2.2, numpy 2.4
 
 (Upstream GöNEB's own `goeneb/requirements.txt` pins Python 3.8-era versions. The wrappers don't need those.)
 
@@ -193,7 +193,8 @@ add to the training set.
 |---|---|---|---|
 | `model_paths` | `--model-paths a,b,c` | required | At least 2 MACE checkpoints |
 | `threshold_eV` | `--threshold` | required | Stop threshold, in the units of the metric |
-| `uncertainty_metric` | `--uncertainty-metric` | `energy` | `energy`: spread (standard deviation) of the per-image energy across models, after subtracting each model's own path mean (eV). `force`: worst atom's RMS force disagreement (eV/Å); it means the same thing regardless of system size |
+| `uncertainty_metric` | `--uncertainty-metric` | `energy` | `energy`: spread (standard deviation) of the per-image energy across models, after applying `energy_reference` (eV). `force`: worst atom's RMS force disagreement (eV/Å); it means the same thing regardless of system size |
+| `energy_reference` | `--energy-reference` | `reactant` | Energy metric only: what each model's energies are measured against before comparing models. `reactant`: the model's own energy for the start structure. `path_mean`: the model's own mean over the path (the behaviour before this option existed). `none`: raw energies, so constant offsets between models count as disagreement. Only the default is allowed with the `force` metric |
 | `batch_images`, `max_batch_atoms` | `--batch-images`, `--max-batch-atoms` | off, `0` | One forward pass per model per iteration (much faster); optionally capped at that many atoms per batch. A batch that fails falls back to image-by-image |
 | `device`, `dtype` | `--device`, `--dtype` | `cpu`, `float64` | |
 

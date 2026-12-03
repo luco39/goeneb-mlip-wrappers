@@ -10,6 +10,8 @@ logger = logging.getLogger(__name__)
 
 eV_in_Eh = 27.211386245988  # Hartree per eV
 
+ENERGY_REFERENCES = ('path_mean', 'reactant', 'none')
+
 # Ensemble MACE interface for active-learning uncertainty quantification.
 #
 # Design (see conversation for the reasoning): a single shared NEB path is
@@ -20,12 +22,13 @@ eV_in_Eh = 27.211386245988  # Hartree per eV
 # ordinary force differences, drive each model's path to a different
 # geometry near the barrier, making per-model energies incomparable).
 #
-# Per iteration, each model's own per-image energies are de-meaned (each
-# model's own path-mean energy subtracted off) before comparing across
-# models, so a constant reference-energy offset between independently
-# trained MACE models isn't mistaken for genuine predictive disagreement.
-# The per-image standard deviation of these de-meaned energies across
-# models is the per-image uncertainty; the run stops as soon as the *max*
+# Per iteration, each model's own per-image energies are measured against a
+# reference before comparing across models (energy_reference): by default
+# each model's own energy for the start structure is subtracted off, so a
+# constant reference-energy offset between independently trained MACE models
+# isn't mistaken for genuine predictive disagreement. The per-image standard
+# deviation of these relative energies across models is the per-image
+# uncertainty; the run stops as soon as the *max*
 # over all images exceeds the threshold (most sensitive to a single
 # problematic region of the path, which is the point -- catch it early
 # rather than average it away).
@@ -56,7 +59,8 @@ class EnsembleUncertaintyDriver:
     """
 
     def __init__(self, calculators, threshold_eV, resultdir=None, n_images=None,
-                 batch_images=False, max_batch_atoms=None, uncertainty_metric='energy'):
+                 batch_images=False, max_batch_atoms=None, uncertainty_metric='energy',
+                 energy_reference='reactant'):
         self.calculators = calculators
         self.n_models = len(calculators)
         self.threshold_eV = threshold_eV
@@ -82,6 +86,21 @@ class EnsembleUncertaintyDriver:
                              f"got {uncertainty_metric!r}")
         self.uncertainty_metric = uncertainty_metric
         self.units = 'eV' if uncertainty_metric == 'energy' else 'eV/A'
+
+        # What each model's energies are measured against, for the energy
+        # metric (see _energy_uncertainty): 'reactant' (default), 'path_mean' or
+        # 'none'. The force metric has no per-model offset to remove, so a
+        # non-default value there would silently do nothing -- refuse it instead.
+        if energy_reference not in ENERGY_REFERENCES:
+            raise ValueError(f"energy_reference must be one of {ENERGY_REFERENCES}, "
+                             f"got {energy_reference!r}")
+        if uncertainty_metric == 'force' and energy_reference != 'reactant':
+            raise ValueError(f"energy_reference={energy_reference!r} only applies to the "
+                             f"energy uncertainty metric, not 'force'.")
+        self.energy_reference = energy_reference
+        # Per-model energies (Eh) of the fixed start structure, captured from
+        # NEBPath's one-off endpoint call. Used by energy_reference='reactant'.
+        self.reactant_energies_Eh = None
 
         # Batch every image of the path into one forward pass per model, so an
         # iteration costs n_models calls instead of n_models x n_images. The
@@ -142,6 +161,7 @@ class EnsembleUncertaintyDriver:
         info = {
             'triggered': self.triggered,
             'metric': self.uncertainty_metric,
+            'energy_reference': self.energy_reference,
             'units': self.units,
             'max_uncertainty_seen': self.max_uncertainty_seen,
             'max_uncertainty_seen_iteration': self.max_uncertainty_seen_iteration,
@@ -194,6 +214,7 @@ class EnsembleUncertaintyDriver:
                 'iteration': iteration,
                 'image_index': worst_image_index,
                 'metric': self.uncertainty_metric,
+                'energy_reference': self.energy_reference,
                 'units': self.units,
                 'max_uncertainty': max_uncertainty,
                 'threshold': self.threshold_eV,
@@ -227,16 +248,26 @@ def build_mace_ensemble_calculators(model_paths, device='cpu', dtype='float64'):
     return calculators
 
 
-def _energy_uncertainty(energies_per_model):
-    """Per-image std of the de-meaned per-model energies, in eV.
+def _energy_uncertainty(energies_per_model, reference, reactant_energies=None):
+    """Per-image std across models of each model's energies relative to
+    `reference`, in eV:
 
-    Each model's own path mean is subtracted first, so a constant
-    reference-energy offset between independently trained models is not
-    mistaken for genuine disagreement.
+    - 'path_mean': subtract each model's own path-mean energy, so a constant
+      reference-energy offset between independently trained models is not
+      mistaken for genuine disagreement.
+    - 'reactant': subtract each model's own energy for the fixed start
+      structure (reactant_energies, one per model), i.e. compare the models'
+      energy profiles relative to the reactant, as a barrier is.
+    - 'none': raw energies, offsets and all.
     """
     with np.errstate(invalid='ignore'):
-        per_model_mean = np.nanmean(energies_per_model, axis=1, keepdims=True)
-        relative_energies_Eh = energies_per_model - per_model_mean
+        if reference == 'path_mean':
+            offset = np.nanmean(energies_per_model, axis=1, keepdims=True)
+        elif reference == 'reactant':
+            offset = np.asarray(reactant_energies, dtype=float)[:, None]
+        else:
+            offset = 0.0
+        relative_energies_Eh = energies_per_model - offset
         n_valid_per_image = np.sum(~np.isnan(relative_energies_Eh), axis=0)
         uncertainty_Eh = np.nanstd(relative_energies_Eh, axis=0)
     uncertainty_Eh[n_valid_per_image < 2] = np.nan
@@ -338,7 +369,12 @@ def ensemble_mace_path_engrads(image_pvecs, labels, series_name, driver):
     if getattr(driver, 'uncertainty_metric', 'energy') == 'force':
         uncertainty_per_image = _force_uncertainty(grads_per_model, energies_per_model)
     else:
-        uncertainty_per_image = _energy_uncertainty(energies_per_model)
+        if n_images == 2 and getattr(driver, 'reactant_energies_Eh', None) is None:
+            # the first 2-image call is always NEBPath's endpoint call: [start, end]
+            driver.reactant_energies_Eh = energies_per_model[:, 0].copy()
+        uncertainty_per_image = _energy_uncertainty(
+            energies_per_model, getattr(driver, 'energy_reference', 'reactant'),
+            getattr(driver, 'reactant_energies_Eh', None))
 
     driver.last_energies_per_model_Eh = energies_per_model
     driver.last_uncertainty_per_image = uncertainty_per_image

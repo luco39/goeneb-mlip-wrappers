@@ -94,6 +94,7 @@ class Settings:
         self.mace_ensemble_device = 'cpu'
         self.mace_ensemble_dtype = 'float64'
         self.mace_ensemble_uncertainty_metric = 'energy'
+        self.mace_ensemble_energy_reference = 'reactant'
         self.mace_ensemble_batch_images = False
         self.mace_ensemble_max_batch_atoms = 0
 
